@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#F3E5D0"/>
+  <rect x="34" y="34" width="444" height="444" rx="84" fill="none" stroke="#2D231B" stroke-width="10"/>
+  <path d="M156 178h200l-24 206a26 26 0 0 1-26 23H206a26 26 0 0 1-26-23l-24-206Z" fill="#B56E3B" stroke="#2D231B" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M168 238h176l-10 82H178l-10-82Z" fill="#FAF2E4" opacity="0.72"/>
+  <ellipse cx="256" cy="178" rx="100" ry="22" fill="#FFF8EE" stroke="#2D231B" stroke-width="12"/>
+  <path d="M294 108l-20 74" stroke="#B63A2E" stroke-width="14" stroke-linecap="round"/>
+  <rect x="328" y="106" width="96" height="44" rx="22" transform="rotate(-10 376 128)" fill="none" stroke="#B63A2E" stroke-width="6"/>
+  <text x="376" y="136" text-anchor="middle" transform="rotate(-10 376 128)" font-family="Courier New, monospace" font-weight="bold" font-size="22" fill="#B63A2E">ICED</text>
+</svg>
