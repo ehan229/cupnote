@@ -6,6 +6,7 @@ import {
   dataUrlToBase64,
   isMobileBrowser,
   knockoutWhiteBgToTransparentPng,
+  lightweightEdgeCutout,
 } from "@/lib/image-utils";
 import {
   AiProvider,
@@ -249,26 +250,32 @@ export async function requestDrinkSticker(params: {
       // fall through
     }
 
-    // 3. 桌面端无服务端抠图时再回退浏览器 WASM；手机端严禁强跑 40MB WASM 防止 Safari OOM
+    // 3. 桌面端无服务端抠图时尝试浏览器 WASM；手机/云端环境直接走零依赖轻量边缘去背（~80ms、不崩不卡）
     if (!isMobileBrowser()) {
       try {
         const cutoutPng = await cutoutDrinkPhotoToSticker(
           params.photoDataUrl,
           params.onProgress,
-          30000
+          25000
         );
         const finalUrl = await finalizeCutout(cutoutPng);
         return { url: finalUrl, status: "ready" };
       } catch {
-        // fall through
+        // fall through to lightweight cutout
       }
     }
 
-    return {
-      status: "failed",
-      message:
-        "当前未能识别出饮品主体，已安全保留实拍原图（可换一张主体清晰的图重试）。",
-    };
+    try {
+      params.onProgress?.("正在轻量智能去背...", 75);
+      const lightCutout = await lightweightEdgeCutout(params.photoDataUrl, 440);
+      const finalUrl = await finalizeCutout(lightCutout);
+      return { url: finalUrl, status: "ready" };
+    } catch {
+      return {
+        status: "failed",
+        message: "处理图片失败，已安全为你保留实拍原图。",
+      };
+    }
   }
 
   // mode === "watercolor"（AI 深度实图重绘）

@@ -241,6 +241,169 @@ export function isMobileBrowser(): boolean {
 }
 
 /**
+ * 零依赖轻量边缘去背（适用于 Vercel 云端 + 手机端免 Key 免费运行，~80ms 零内存压力）：
+ * 采样照片四边边缘的桌面/背景色，从边缘泛洪剥离背景，同时对中心饮品区域做前景保护与边缘羽化。
+ */
+export async function lightweightEdgeCutout(
+  photoDataUrl: string,
+  targetSize = 440
+): Promise<string> {
+  const img = await loadHtmlImage(photoDataUrl);
+  const maxDim = 440;
+  let w = img.naturalWidth || img.width;
+  let h = img.naturalHeight || img.height;
+  if (w > maxDim || h > maxDim) {
+    const ratio = Math.min(maxDim / w, maxDim / h);
+    w = Math.max(1, Math.round(w * ratio));
+    h = Math.max(1, Math.round(h * ratio));
+  }
+
+  const canvas = document.createElement("canvas");
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return photoDataUrl;
+
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    // 1. 采样四边 4px 边框区域计算背景基准色（使用中位数/均值近似桌面主色）
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let borderCount = 0;
+    const borderSamples: number[] = [];
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) {
+          const o = (y * w + x) * 4;
+          sumR += d[o];
+          sumG += d[o + 1];
+          sumB += d[o + 2];
+          borderSamples.push(d[o], d[o + 1], d[o + 2]);
+          borderCount++;
+        }
+      }
+    }
+
+    const bgR = sumR / Math.max(1, borderCount);
+    const bgG = sumG / Math.max(1, borderCount);
+    const bgB = sumB / Math.max(1, borderCount);
+
+    // 估算背景自身纹理波动（如大理石纹路）
+    let varSum = 0;
+    for (let i = 0; i < borderSamples.length; i += 3) {
+      const dr = borderSamples[i] - bgR;
+      const dg = borderSamples[i + 1] - bgG;
+      const db = borderSamples[i + 2] - bgB;
+      varSum += Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+    const bgSpread = varSum / Math.max(1, borderCount);
+    const threshold = Math.min(68, Math.max(34, bgSpread * 2.1 + 26));
+
+    // 2. 从四边边缘向外泛洪查找连通背景像素
+    const visited = new Uint8Array(w * h);
+    const isBg = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+
+    const colorDistToBg = (idx: number) => {
+      const o = idx * 4;
+      const dr = d[o] - bgR;
+      const dg = d[o + 1] - bgG;
+      const db = d[o + 2] - bgB;
+      return Math.sqrt(dr * dr + dg * dg + db * db);
+    };
+
+    const enqueue = (x: number, y: number, refIdx: number) => {
+      const idx = y * w + x;
+      if (visited[idx]) return;
+      const distGlobal = colorDistToBg(idx);
+      const o = idx * 4;
+      const ro = refIdx * 4;
+      const distLocal = Math.sqrt(
+        (d[o] - d[ro]) ** 2 + (d[o + 1] - d[ro + 1]) ** 2 + (d[o + 2] - d[ro + 2]) ** 2
+      );
+      if (distGlobal < threshold && distLocal < 34) {
+        visited[idx] = 1;
+        queue[tail++] = idx;
+      }
+    };
+
+    for (let x = 0; x < w; x++) {
+      const top = x;
+      const bot = (h - 1) * w + x;
+      if (colorDistToBg(top) < threshold * 1.15) {
+        visited[top] = 1;
+        queue[tail++] = top;
+      }
+      if (colorDistToBg(bot) < threshold * 1.15) {
+        visited[bot] = 1;
+        queue[tail++] = bot;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const left = y * w;
+      const right = y * w + (w - 1);
+      if (!visited[left] && colorDistToBg(left) < threshold * 1.15) {
+        visited[left] = 1;
+        queue[tail++] = left;
+      }
+      if (!visited[right] && colorDistToBg(right) < threshold * 1.15) {
+        visited[right] = 1;
+        queue[tail++] = right;
+      }
+    }
+
+    while (head < tail) {
+      const idx = queue[head++];
+      isBg[idx] = 1;
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x > 0) enqueue(x - 1, y, idx);
+      if (x < w - 1) enqueue(x + 1, y, idx);
+      if (y > 0) enqueue(x, y - 1, idx);
+      if (y < h - 1) enqueue(x, y + 1, idx);
+    }
+
+    // 3. 应用透明通道与 1px 柔和边缘羽化
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        const o = idx * 4;
+        if (isBg[idx]) {
+          d[o + 3] = 0;
+        } else {
+          const touchesBg =
+            (x > 0 && isBg[idx - 1]) ||
+            (x < w - 1 && isBg[idx + 1]) ||
+            (y > 0 && isBg[idx - w]) ||
+            (y < h - 1 && isBg[idx + w]);
+          if (touchesBg) {
+            const dist = colorDistToBg(idx);
+            if (dist < threshold * 1.25) {
+              d[o + 3] = Math.round(
+                Math.max(40, Math.min(255, ((dist - threshold * 0.65) / (threshold * 0.6)) * 255))
+              );
+            }
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    return trimAndCenterTransparentCanvas(canvas, targetSize);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
  * 免费离线日系手账水彩质感滤镜（¥0 · ~150ms）：
  * 1) Kuwahara 保边水彩笔触平滑（消除照片数码噪点，保留水果/奶盖/杯口清晰边缘）
  * 2) 柔和日系暖调水彩颜料映射（微提暗部通透感 + 轻度暖纸色调）
